@@ -375,6 +375,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to open a PR, [CONTRIBUTORS.md](CONTRIBUT
 
 ## Data handling
 
+For suspected exposure of search history or credentials, follow the [security policy](SECURITY.md). Omit API keys, private queries and identifying details from public examples.
+
 By default the skill runs entirely on your machine — no data leaves except to the search APIs you call (Reddit, ScrapeCreators, etc.).
 
 **Reranking.** In the default `auto` mode, the engine uses available credentials to select a reasoning provider. This includes keys inherited from your shell (`OPENAI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, or `GOOGLE_GENAI_API_KEY`), including keys you set for another tool. If a provider is selected, the engine sends your research topic and shortlisted snippets to it for relevance scoring. When no reasoning provider is available, scoring stays local. See [reasoning provider priority](CONFIGURATION.md#reasoning-provider-priority) for the selection order and how to keep reranking local.
