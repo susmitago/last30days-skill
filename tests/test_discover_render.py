@@ -431,3 +431,43 @@ def test_reddit_stats_still_sum_upvotes():
         for i in range(2)
     ]
     assert render._aggregate_engagement("reddit", items) == "200pts, 20cmt"
+
+
+def test_sources_line_links_the_first_evidence_urls():
+    urls = [f"https://example.com/item/{n}" for n in range(1, 6)]
+    rendered = render.render_discovery(_report(topics=[_topic(1, "OpenAI Agent SDK", evidence_urls=urls)]))
+    line = " · ".join(f"[{url}]({url})" for url in urls[:3])
+    assert f"**Sources:** {line}\n" in rendered
+    assert urls[3] not in rendered
+    assert (
+        rendered.index("**Evidence:**")
+        < rendered.index("**Sources:**")
+        < rendered.index("**Research next:**")
+    )
+
+
+@pytest.mark.parametrize("urls", [[], [""], ["  "]])
+def test_no_sources_line_without_evidence_urls(urls):
+    rendered = render.render_discovery(_report(topics=[_topic(1, "OpenAI Agent SDK", evidence_urls=urls)]))
+    assert "**Sources:**" not in rendered
+
+
+def test_unsafe_evidence_url_is_not_a_link():
+    rendered = render.render_discovery(
+        _report(topics=[_topic(1, "OpenAI Agent SDK", evidence_urls=["javascript:alert(1)"])])
+    )
+    assert "**Sources:**" in rendered
+    assert "](javascript:" not in rendered
+
+
+def test_evidence_urls_are_strongest_first_whatever_the_source_order():
+    items = [
+        schema.SourceItem(
+            item_id=str(score), source="reddit", title="t", body="t",
+            url=f"https://reddit.com/{name}", engagement={"score": score},
+        )
+        for name, score in [("b", 10), ("top", 900), ("a", 10), ("mid", 50)]
+    ]
+    expected = [f"https://reddit.com/{name}" for name in ("top", "mid", "a", "b")]
+    assert pipeline._strongest_evidence_urls(items) == expected
+    assert pipeline._strongest_evidence_urls(items[::-1]) == expected

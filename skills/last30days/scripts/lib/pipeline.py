@@ -1701,6 +1701,16 @@ def _enriched_evidence_items(entry: EnrichedTopic) -> list[schema.SourceItem]:
     return entry.nomination.items
 
 
+def _strongest_evidence_urls(items: list[schema.SourceItem]) -> list[str]:
+    """Up to five links to a topic's evidence, most engagement first.
+
+    Sources finish in any order, so ties go by URL to keep a brief the same
+    from run to run.
+    """
+    ranked = sorted(items, key=lambda item: (-rerank.discovery_signal_total(item), item.url))
+    return list(dict.fromkeys(item.url for item in ranked if item.url))[:5]
+
+
 def _best_community_comment(items: list[schema.SourceItem]) -> str | None:
     """The strongest verbatim community comment across a topic's evidence,
     formatted with attribution - the voice-of-the-people line on a trend card.
@@ -2020,7 +2030,7 @@ def _floor_survivor_records(
             "velocity_score": round(score, 2),
             "sources": sources,
             "engagement_by_source": _discovery_engagement(evidence_items),
-            "evidence_urls": list(dict.fromkeys(item.url for item in evidence_items if item.url))[:5],
+            "evidence_urls": _strongest_evidence_urls(evidence_items),
             "top_comment": top_comment,
             "titles": "; ".join(top_titles),
             "engagement_phrase": f"{native_total:,.0f} native interactions across {source_phrase}",

@@ -226,6 +226,7 @@ def render_discovery(report: schema.DiscoveryReport) -> str:
             [
                 f"**Evidence:** {_format_discovery_engagement(topic.engagement_by_source)}",
                 "",
+                *_discovery_source_lines(topic.evidence_urls),
                 f"**Research next:** `{topic.command}`",
                 "",
             ]
@@ -236,6 +237,17 @@ def render_discovery(report: schema.DiscoveryReport) -> str:
         lines.extend(f"- {warning}" for warning in report.warnings)
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+DISCOVERY_SOURCE_LINKS = 3
+
+
+def _discovery_source_lines(urls: list[str]) -> list[str]:
+    """Links to the items behind a topic, so its numbers can be traced back."""
+    links = [link for url in urls if (link := _markdown_url_link(url))]
+    if not links:
+        return []
+    return [f"**Sources:** {' · '.join(links[:DISCOVERY_SOURCE_LINKS])}", ""]
 
 
 SOURCE_LABELS = {
