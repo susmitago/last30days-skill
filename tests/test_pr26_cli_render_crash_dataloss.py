@@ -150,6 +150,7 @@ def test_high005_discover_judgments_omits_280s_finalization_deadline(
 
     bundle = SimpleNamespace(mock=True, path=tmp_path / "bundle.json", bundle_id="b1")
     monkeypatch.setattr(env, "get_config", lambda **kwargs: {})
+    monkeypatch.setattr(discovery_handoff, "load_host_file", lambda *args: {"bundle_id": "b1"})
     monkeypatch.setattr(discovery_handoff, "read_nominations_bundle", lambda **kwargs: bundle)
     monkeypatch.setattr(discovery_handoff, "read_judgments", lambda *args, **kwargs: {})
     monkeypatch.setattr(pipeline, "run_discover_resume", fake_run_discover_resume)

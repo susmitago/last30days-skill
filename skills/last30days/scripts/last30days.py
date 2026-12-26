@@ -2940,15 +2940,18 @@ def _run_discover_resume(args: argparse.Namespace, config: dict[str, object]) ->
     leg 3.
     """
     save_dir = getattr(args, "save_dir", None)
+    # The judgments name their bundle, so another run sharing the state
+    # directory cannot swap it out from under this one.
+    host_file = discovery_handoff.load_host_file(args.judgments, "judgments")
     bundle = discovery_handoff.read_nominations_bundle(
-        save_dir=save_dir, config_dir=env.CONFIG_DIR,
+        save_dir=save_dir, config_dir=env.CONFIG_DIR, bundle_id=host_file.get("bundle_id"),
     )
     _require_discover_mock_parity(
         bundle.mock, args.mock,
         label="Nominations bundle", path=bundle.path,
     )
     judgments = discovery_handoff.read_judgments(
-        args.judgments, bundle, save_dir=save_dir, config_dir=env.CONFIG_DIR,
+        host_file, bundle, save_dir=save_dir, config_dir=env.CONFIG_DIR,
     )
     result = pipeline.run_discover_resume(
         bundle, judgments, config=config, mock=args.mock,
@@ -2958,7 +2961,8 @@ def _run_discover_resume(args: argparse.Namespace, config: dict[str, object]) ->
     if not report.topics:
         state_dir = _discover_handoff_state_dir(args)
         if state_dir is not None:
-            discovery_handoff.pending_report_path(state_dir).unlink(missing_ok=True)
+            for bundle_id in (None, bundle.bundle_id):
+                discovery_handoff.pending_report_path(state_dir, bundle_id).unlink(missing_ok=True)
         print(render.render_discovery(report))
         return _discovery_strict_exit_code(report.source_status, config)
 
@@ -2968,7 +2972,7 @@ def _run_discover_resume(args: argparse.Namespace, config: dict[str, object]) ->
             "No handoff location available to write the pending report: "
             "pass --save-dir or configure ~/.config/last30days/."
         )
-    pending_path = discovery_handoff.pending_report_path(state_dir)
+    pending_path = discovery_handoff.pending_report_path(state_dir, bundle.bundle_id)
     payload = {
         "kind": schema.DISCOVERY_PENDING_KIND,
         "schema_version": schema.DISCOVERY_PENDING_SCHEMA_VERSION,
@@ -2980,8 +2984,9 @@ def _run_discover_resume(args: argparse.Namespace, config: dict[str, object]) ->
         "angle_inputs": result.angle_inputs,
     }
     try:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        pending_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        discovery_handoff.write_handoff_file(
+            pending_path, discovery_handoff.pending_report_path(state_dir), payload,
+        )
     except OSError as exc:
         raise discovery_handoff.HandoffContractError(
             f"Could not write pending discovery report {pending_path}: {exc}"
@@ -3024,15 +3029,21 @@ def _run_discover_finalize(args: argparse.Namespace, config: dict[str, object]) 
     import dataclasses
 
     save_dir = getattr(args, "save_dir", None)
+    host_file = (
+        discovery_handoff.load_host_file(args.angles, "angles")
+        if args.angles is not None
+        else None
+    )
     pending = discovery_handoff.read_pending_report(
         save_dir=save_dir, config_dir=env.CONFIG_DIR,
+        bundle_id=(host_file or {}).get("bundle_id"),
     )
     _require_discover_mock_parity(
         pending.mock, args.mock,
         label="Pending discovery report", path=pending.path,
     )
     angles = discovery_handoff.read_angles(
-        args.angles, pending, save_dir=save_dir, config_dir=env.CONFIG_DIR,
+        host_file, pending, save_dir=save_dir, config_dir=env.CONFIG_DIR,
     )
     try:
         report = schema.discovery_report_from_dict(pending.report)

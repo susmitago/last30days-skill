@@ -21,12 +21,17 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
 import secrets
 import sys
+import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from . import env, log, pipeline, rerank, schema
 
@@ -36,6 +41,8 @@ _HOST_STDIN_MAX_BYTES = 1024 * 1024
 
 NOMINATIONS_BUNDLE_FILENAME = "discover-nominations.json"
 PENDING_REPORT_FILENAME = "discover-pending.json"
+
+_BUNDLE_ID_RE = re.compile(r"[0-9a-f]{16}")
 
 _VALID_TIERS = ("deep", "shallow")
 MAX_LOOKBACK_DAYS = 3650
@@ -186,14 +193,48 @@ def handoff_state_dir(
     return None
 
 
-def nominations_bundle_path(state_dir: str | Path) -> Path:
+def _handoff_path(state_dir: str | Path, filename: str, bundle_id: object) -> Path:
+    """``filename`` for the latest run, or its ``<stem>-<bundle_id>`` sibling
+    for one run. The id can come from a host file, so anything that is not
+    shaped like an engine-made id selects the latest file instead."""
+    path = Path(state_dir) / filename
+    if isinstance(bundle_id, str) and _BUNDLE_ID_RE.fullmatch(bundle_id):
+        return path.with_name(f"{path.stem}-{bundle_id}{path.suffix}")
+    return path
+
+
+def nominations_bundle_path(state_dir: str | Path, bundle_id: object = None) -> Path:
     """The nominations bundle file inside a handoff state directory."""
-    return Path(state_dir) / NOMINATIONS_BUNDLE_FILENAME
+    return _handoff_path(state_dir, NOMINATIONS_BUNDLE_FILENAME, bundle_id)
 
 
-def pending_report_path(state_dir: str | Path) -> Path:
+def pending_report_path(state_dir: str | Path, bundle_id: object = None) -> Path:
     """The leg-2 pending-report file inside a handoff state directory."""
-    return Path(state_dir) / PENDING_REPORT_FILENAME
+    return _handoff_path(state_dir, PENDING_REPORT_FILENAME, bundle_id)
+
+
+def write_handoff_file(path: Path, latest: Path, payload: dict[str, Any]) -> None:
+    """Write one run's handoff file and refresh the ``latest`` copy, each by
+    atomic replace. Files that expired runs left behind are removed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, indent=2)
+    for target in (path, latest):
+        fd, staged = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(staged, target)
+        except BaseException:
+            Path(staged).unlink(missing_ok=True)
+            raise
+    expired = time.time() - DISCOVERY_HANDOFF_TTL_SECONDS
+    for old in latest.parent.glob(f"{latest.stem}-*{latest.suffix}"):
+        run_id = old.stem.removeprefix(f"{latest.stem}-")
+        try:
+            if _BUNDLE_ID_RE.fullmatch(run_id) and old.stat().st_mtime < expired:
+                old.unlink()
+        except OSError:
+            continue  # another run removed it first, or it is not ours to remove
 
 
 def _search_paths(
@@ -340,10 +381,9 @@ def write_nominations_bundle(
         },
         "nominations": rows,
     }
-    path = nominations_bundle_path(state_dir)
+    path = nominations_bundle_path(state_dir, bundle_id)
     try:
-        state_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        write_handoff_file(path, nominations_bundle_path(state_dir), payload)
     except OSError as exc:
         raise HandoffContractError(
             f"Could not write nominations bundle {path}: {exc}"
@@ -377,15 +417,21 @@ def read_nominations_bundle(
     *,
     save_dir: str | Path | None = None,
     config_dir: Path | None = None,
+    bundle_id: object = None,
 ) -> NominationsBundle:
-    """Locate and parse the nominations bundle for legs 2 and 3.
+    """Locate and parse the nominations bundle for legs 2 and 3: the run's own
+    file when ``bundle_id`` names one, else the latest.
 
     The bundle lives in the save dir when one was supplied, else the config
     dir - never both (no cross-store fallback). Raises HandoffContractError
     (naming the searched location and the re-sweep remedy) when no bundle
     exists, and for any top-level contract violation in the file found.
     """
-    searched = _search_paths(save_dir, config_dir, nominations_bundle_path)
+    searched = [
+        *_search_paths(save_dir, config_dir, partial(nominations_bundle_path, bundle_id=bundle_id)),
+        *_search_paths(save_dir, config_dir, nominations_bundle_path),
+    ]
+    searched = list(dict.fromkeys(searched))
     path = next((candidate for candidate in searched if candidate.exists()), None)
     if path is None:
         raise HandoffContractError(
@@ -705,8 +751,10 @@ def read_pending_report(
     *,
     save_dir: str | Path | None = None,
     config_dir: Path | None = None,
+    bundle_id: object = None,
 ) -> PendingReport:
-    """Locate and parse the leg-2 pending report for the finalize leg.
+    """Locate and parse the leg-2 pending report for the finalize leg: the
+    run's own file when ``bundle_id`` names one, else the latest.
 
     Same strictness family as the bundle reader: missing file (the searched
     location named - save dir when supplied, else config dir, never a
@@ -716,7 +764,11 @@ def read_pending_report(
     own generated_at - the leg-2 write started a fresh authoring window - and
     the remedy is the resume leg, not a full re-sweep.
     """
-    searched = _search_paths(save_dir, config_dir, pending_report_path)
+    searched = [
+        *_search_paths(save_dir, config_dir, partial(pending_report_path, bundle_id=bundle_id)),
+        *_search_paths(save_dir, config_dir, pending_report_path),
+    ]
+    searched = list(dict.fromkeys(searched))
     path = next((candidate for candidate in searched if candidate.exists()), None)
     if path is None:
         raise HandoffContractError(
@@ -768,8 +820,11 @@ def _parse_pending_file(path: Path) -> PendingReport:
     )
 
 
-def _load_host_file(path: str | Path, label: str) -> dict[str, Any]:
-    """Load host judgments or angles from a UTF-8 file or standard input."""
+def load_host_file(path: str | Path | Mapping[str, Any], label: str) -> dict[str, Any]:
+    """Load host judgments or angles from a UTF-8 file or standard input. An
+    already loaded file passes through, since stdin can be read only once."""
+    if isinstance(path, Mapping):
+        return dict(path)
     file_path = Path(path).expanduser()
     from_stdin = str(path) == "-"
     source = "stdin" if from_stdin else f"file {file_path}"
@@ -909,7 +964,7 @@ def _clamped_worthiness(raw: object) -> int | None:
 
 
 def read_judgments(
-    path: str | Path,
+    path: str | Path | Mapping[str, Any],
     bundle: NominationsBundle,
     *,
     save_dir: str | Path | None = None,
@@ -924,14 +979,14 @@ def read_judgments(
     are simply missing from the mapping - use ``judgment_for`` to get the
     ROW_ABSENT marker for them.
     """
-    payload = _load_host_file(path, "judgments")
+    payload = load_host_file(path, "judgments")
     _require_bundle_binding(
         payload, bundle, label="judgments", save_dir=save_dir, config_dir=config_dir,
     )
     rows = payload.get("judgments")
     if not isinstance(rows, list):
         raise HandoffContractError(
-            f"Judgments file {path} must carry a top-level \"judgments\" list."
+            "Judgments file must carry a top-level \"judgments\" list."
         )
     known = {entry.nomination_id for entry in bundle.nominations}
     judgments: dict[str, HostJudgment] = {}
@@ -957,7 +1012,7 @@ def judgment_for(
 
 
 def read_angles(
-    path: str | Path | None,
+    path: str | Path | Mapping[str, Any] | None,
     bundle: NominationsBundle | PendingReport,
     *,
     save_dir: str | Path | None = None,
@@ -975,14 +1030,14 @@ def read_angles(
     """
     if path is None:
         return {}
-    payload = _load_host_file(path, "angles")
+    payload = load_host_file(path, "angles")
     _require_bundle_binding(
         payload, bundle, label="angles", save_dir=save_dir, config_dir=config_dir,
     )
     rows = payload.get("angles")
     if not isinstance(rows, list):
         raise HandoffContractError(
-            f"Angles file {path} must carry a top-level \"angles\" list."
+            "Angles file must carry a top-level \"angles\" list."
         )
     known = (
         set(bundle.angle_inputs)

@@ -13,6 +13,7 @@ import io
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -141,6 +142,33 @@ def _judgments_file(tmp_path, payload) -> "Path":
     return path
 
 
+# --- Runs sharing one state directory ----------------------------------------
+
+
+def test_each_run_reads_its_own_bundle(tmp_path):
+    first, second = _write(tmp_path, domain="AI"), _write(tmp_path, domain="Rust")
+    for bundle in (first, second):
+        read = handoff.read_nominations_bundle(config_dir=tmp_path, bundle_id=bundle.bundle_id)
+        assert (read.bundle_id, read.domain) == (bundle.bundle_id, bundle.domain)
+    # Without a usable id, the latest run is the current one.
+    for bundle_id in (None, "f" * 16, "../discover-nominations", 7):
+        read = handoff.read_nominations_bundle(config_dir=tmp_path, bundle_id=bundle_id)
+        assert read.bundle_id == second.bundle_id
+    assert not list(tmp_path.glob("*.tmp")) and not list(tmp_path.glob(".discover*"))
+
+
+def test_expired_run_files_are_removed(tmp_path):
+    old, recent = _write(tmp_path), _write(tmp_path)
+    unrelated = tmp_path / "discover-nominations-notes.json"
+    unrelated.write_text("{}", encoding="utf-8")
+    past = time.time() - handoff.DISCOVERY_HANDOFF_TTL_SECONDS - 60
+    for path in (old.path, unrelated):
+        os.utime(path, (past, past))
+    newest = _write(tmp_path)
+    assert not old.path.exists()
+    assert recent.path.exists() and newest.path.exists() and unrelated.exists()
+
+
 # --- Scenario 1: bundle round-trip ------------------------------------------
 
 
@@ -171,7 +199,7 @@ def test_save_dir_takes_precedence_over_config_dir(tmp_path):
     save_dir = tmp_path / "saves"
     config_dir = tmp_path / "config"
     written = _write(config_dir, save_dir=save_dir)
-    assert written.path == save_dir / handoff.NOMINATIONS_BUNDLE_FILENAME
+    assert written.path == handoff.nominations_bundle_path(save_dir, written.bundle_id)
     read = handoff.read_nominations_bundle(save_dir=save_dir, config_dir=config_dir)
     assert read.bundle_id == written.bundle_id
 
@@ -493,7 +521,7 @@ def test_write_bundle_unwritable_dir_is_contract_error_not_traceback(tmp_path):
         with pytest.raises(handoff.HandoffContractError) as excinfo:
             _write(state_dir)
         message = excinfo.value.message
-        assert str(state_dir / handoff.NOMINATIONS_BUNDLE_FILENAME) in message
+        assert str(state_dir / "discover-nominations-") in message
         assert "Permission denied" in message
     finally:
         state_dir.chmod(0o700)

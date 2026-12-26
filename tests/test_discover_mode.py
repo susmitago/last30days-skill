@@ -1651,7 +1651,9 @@ def test_discovery_cli_nominate_only_writes_bundle_and_digest(tmp_path):
         })
     # Digest on stdout: names the bundle file, instructs reading it before
     # judging, and carries exactly one line per nomination id.
-    assert str(bundle_path) in result.stdout
+    assert str(discovery_handoff.nominations_bundle_path(
+        bundle_path.parent, payload["bundle_id"]
+    )) in result.stdout
     assert "before judging" in result.stdout
     for row in payload["nominations"]:
         matching = [
@@ -2516,9 +2518,9 @@ def test_discovery_cli_resume_unwritable_pending_write_is_contract_error(tmp_pat
         tmp_path.chmod(0o700)
     err = capsys.readouterr().err
     assert "Could not write pending discovery report" in err
-    assert str(
-        tmp_path.resolve() / discovery_handoff.PENDING_REPORT_FILENAME
-    ) in err
+    assert str(discovery_handoff.pending_report_path(
+        tmp_path.resolve(), bundle_payload["bundle_id"]
+    )) in err
 
 
 # --- F11: cross-round pending invalidation ------------------------------------
@@ -2560,6 +2562,36 @@ def test_discovery_cli_resume_nothing_solid_clears_stale_pending(tmp_path, capsy
     assert "No pending discovery report found" in capsys.readouterr().err
 
 
+def test_discovery_cli_interleaved_runs_keep_their_own_state(tmp_path, capsys):
+    """Two runs sharing a save dir: each leg finds its own run by bundle_id."""
+    parser = cli.build_parser()
+
+    def leg(*flags):
+        args, _extra = parser.parse_known_args([
+            "--discover", "AI agents", "--mock", "--save-dir", str(tmp_path), *flags,
+        ])
+        with mock.patch.object(
+            pipeline, "run", side_effect=lambda *, topic, **_kw: _rich_enrichment_report(topic)
+        ):
+            code = cli._run_discover_protocol_leg(args, {})
+        return code, capsys.readouterr().out
+
+    first = _leg1_bundle_payload(tmp_path)["bundle_id"]
+    host = tmp_path / "host.json"
+    host.write_text(json.dumps({"bundle_id": first, "judgments": []}), encoding="utf-8")
+    second = _leg1_bundle_payload(tmp_path)["bundle_id"]
+    assert first != second
+    capsys.readouterr()
+    code, out = leg("--judgments", str(host))
+    assert code == 0 and first in out
+    # A third run starts a new round before the first one finalizes.
+    _leg1_bundle_payload(tmp_path)
+    capsys.readouterr()
+    host.write_text(json.dumps({"bundle_id": first, "angles": []}), encoding="utf-8")
+    code, out = leg("--finalize", "--angles", str(host))
+    assert code == 0 and out.strip()
+
+
 # --- F19: mock/real handoff provenance must match across legs ------------------
 
 
@@ -2574,7 +2606,9 @@ def test_discovery_cli_resume_rejects_mock_state_mismatch(tmp_path, capsys):
         "judgments": [],
     }), encoding="utf-8")
     parser = cli.build_parser()
-    bundle_path = tmp_path / discovery_handoff.NOMINATIONS_BUNDLE_FILENAME
+    bundle_path = discovery_handoff.nominations_bundle_path(
+        tmp_path, bundle_payload["bundle_id"]
+    )
 
     # Real leg 2 over the mock-born bundle: exit 2, the resume never runs.
     args, _extra = parser.parse_known_args([

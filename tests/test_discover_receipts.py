@@ -47,13 +47,14 @@ def test_sweep_warning_survives_saved_protocol_round_trip(tmp_path, monkeypatch,
 
     assert cli._run_discover_protocol_leg(_args(tmp_path, "--nominate-only"), config) == 0
     capsys.readouterr()
-    bundle_path = tmp_path / discovery_handoff.NOMINATIONS_BUNDLE_FILENAME
+    bundle_path = discovery_handoff.read_nominations_bundle(save_dir=tmp_path).path
     payload = json.loads(bundle_path.read_text(encoding="utf-8"))
     assert payload["nominations"]
     assert payload["warnings"] == [warning]
     if legacy:
         payload.pop("warnings")
-        bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+        for path in tmp_path.glob("discover-nominations*.json"):
+            path.write_text(json.dumps(payload), encoding="utf-8")
     expected = [] if legacy else [warning]
     bundle = discovery_handoff.read_nominations_bundle(save_dir=tmp_path)
     assert bundle.schema_version == "1.0"
